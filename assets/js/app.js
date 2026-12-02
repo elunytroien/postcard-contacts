@@ -8,7 +8,7 @@ import {
   groupByLetter, tagStats, formatPhone, avatarChar,
 } from './contacts.js';
 
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.3.0';  // 与 sw.js 顶部的 VERSION 保持一致
 
 const ICON = {
   phone: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.5 2.8.6a2 2 0 0 1 1.7 2.1z"/></svg>',
@@ -47,7 +47,66 @@ const state = {
   all: [],
   query: '',
   tags: new Set(),
+  collapsed: new Set(),
 };
+
+/** 折叠状态存在 localStorage：它属于界面偏好，不参与联系人数据的导入导出。 */
+const COLLAPSE_KEY = 'postcard-book:collapsed';
+
+function readCollapsed() {
+  try {
+    const raw = localStorage.getItem(COLLAPSE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeCollapsed() {
+  try {
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...state.collapsed]));
+  } catch {
+    /* 隐私模式下写入失败，忽略即可：折叠仍在本次会话内生效 */
+  }
+}
+
+/* 界面偏好：与联系人数据分开存放，不参与导入导出 */
+const PREFS_KEY = 'postcard-book:prefs';
+const prefs = { theme: 'auto', autoExpand: true };
+
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function readPrefs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+    if (saved.theme === 'light' || saved.theme === 'dark' || saved.theme === 'auto') prefs.theme = saved.theme;
+    if (typeof saved.autoExpand === 'boolean') prefs.autoExpand = saved.autoExpand;
+  } catch {
+    /* 配置损坏时保留默认值 */
+  }
+}
+
+function writePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    /* 写入失败时偏好仅在本次会话生效 */
+  }
+}
+
+/** 把 theme 设置落到 DOM。auto 跟随系统，light/dark 显式覆盖。 */
+function applyTheme() {
+  const dark = prefs.theme === 'dark' || (prefs.theme === 'auto' && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const meta = document.getElementById('meta-theme');
+  if (meta) meta.setAttribute('content', dark ? '#000000' : '#F2F2F7');
+}
+
+// 仅当外观为「自动」时跟随系统切换；手动选定后不被系统偏好覆盖
+darkQuery.addEventListener('change', () => {
+  if (prefs.theme === 'auto') applyTheme();
+});
 
 const sheetState = { mode: null, id: null, tags: [], hideTimer: 0 };
 let toolbarHeight = 0;
@@ -164,10 +223,20 @@ function render() {
     el.list.innerHTML = `<section class="group"><div class="group__cards">${list.map(cardHTML).join('')}</div></section>`;
   } else {
     el.list.innerHTML = groupByLetter(list)
-      .map(([letter, items]) => '<section class="group">'
-        + `<h2 class="group__head" data-sec="${esc(letter)}">${esc(letter)}</h2>`
-        + `<div class="group__cards">${items.map(cardHTML).join('')}</div>`
-        + '</section>')
+      .map(([letter, items]) => {
+        const collapsed = state.collapsed.has(letter);
+        return `<section class="group${collapsed ? ' is-collapsed' : ''}" data-group="${esc(letter)}">`
+          + `<h2 class="group__head" data-sec="${esc(letter)}" role="button" tabindex="0"`
+          + ` aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${esc(letter)} 分组，${items.length} 位联系人">`
+          + `<span class="group__letter">${esc(letter)}</span>`
+          + `<span class="group__count">${items.length}</span>`
+          + `<svg class="group__chev" viewBox="0 0 24 24" aria-hidden="true">`
+          + '<path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
+          + '</svg>'
+          + '</h2>'
+          + `<div class="group__cards">${items.map(cardHTML).join('')}</div>`
+          + '</section>';
+      })
       .join('');
   }
 
@@ -445,7 +514,23 @@ function paintTags() {
 function menuHTML() {
   const total = state.all.length;
   const tags = tagStats(state.all).length;
+  const themeLabel = { auto: '自动', light: '浅色', dark: '深色' };
+
   return `<div class="group-list">
+      <div class="row">
+        <span class="row__label row__label--wide">外观</span>
+        <div class="seg" id="seg-theme" role="group" aria-label="外观">
+          ${['auto', 'light', 'dark'].map((key) => `<button type="button" class="seg__btn${prefs.theme === key ? ' is-on' : ''}"`
+            + ` data-theme-opt="${key}" aria-pressed="${prefs.theme === key}">${themeLabel[key]}</button>`).join('')}
+        </div>
+      </div>
+      <label class="row switch-row">
+        <span class="row__label row__label--wide">拖动索引时自动展开分组</span>
+        <input type="checkbox" id="pref-auto-expand"${prefs.autoExpand ? ' checked' : ''}>
+        <span class="switch" aria-hidden="true"></span>
+      </label>
+    </div>
+    <div class="group-list">
       <button type="button" class="row row--action" data-act="export">
         <span class="row__label row__label--wide">导出备份</span><span class="row__hint">JSON</span>${ICON.chevron}</button>
       <button type="button" class="row row--action" data-act="import">
@@ -605,13 +690,26 @@ function bindEvents() {
     resetScroll();
   });
 
-  // 卡片
+  // 分组标题：点击折叠/展开
   el.list.addEventListener('click', (event) => {
+    const head = event.target.closest('.group__head');
+    if (head) {
+      toggleGroup(head.dataset.sec);
+      return;
+    }
     const card = event.target.closest('.card');
     if (card) openSheet('detail', card.dataset.id);
   });
   el.list.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
+
+    const head = event.target.closest('.group__head');
+    if (head) {
+      event.preventDefault();
+      toggleGroup(head.dataset.sec);
+      return;
+    }
+
     const card = event.target.closest('.card');
     if (!card) return;
     event.preventDefault();
@@ -651,6 +749,13 @@ function bindEvents() {
   el.fab.addEventListener('click', () => openSheet('edit', null));
   el.menu.addEventListener('click', () => openSheet('menu', null));
 
+  // 设置项开关（label 包住 input，点击整行即可切换）
+  el.sheet.addEventListener('change', (event) => {
+    if (event.target.id !== 'pref-auto-expand') return;
+    prefs.autoExpand = event.target.checked;
+    writePrefs();
+  });
+
   // 弹层内部（事件委托）
   el.sheet.addEventListener('click', async (event) => {
     const target = event.target;
@@ -672,6 +777,19 @@ function bindEvents() {
 
     const copyBtn = target.closest('[data-copy]');
     if (copyBtn) return copyText(copyBtn.dataset.copy, '已复制到剪贴板');
+
+    const themeBtn = target.closest('[data-theme-opt]');
+    if (themeBtn) {
+      prefs.theme = themeBtn.dataset.themeOpt;
+      writePrefs();
+      applyTheme();
+      themeBtn.parentElement.querySelectorAll('.seg__btn').forEach((btn) => {
+        const on = btn === themeBtn;
+        btn.classList.toggle('is-on', on);
+        btn.setAttribute('aria-pressed', String(on));
+      });
+      return;
+    }
 
     const tagRemove = target.closest('[data-tag-remove]');
     if (tagRemove) {
@@ -776,8 +894,26 @@ function bindEvents() {
 function jumpTo(letter) {
   const head = el.list.querySelector(`.group__head[data-sec="${CSS.escape(letter)}"]`);
   if (!head) return;
+
+  // 目标分组若折叠，展开后才看得到内容；该行为可在设置里关闭
+  if (prefs.autoExpand && state.collapsed.has(letter)) toggleGroup(letter);
+
   const top = head.getBoundingClientRect().top + window.scrollY - toolbarHeight - 4;
   window.scrollTo({ top: Math.max(top, 0) });
+}
+
+/** 折叠/展开单个字母分组。只切换 class，不重建列表，避免滚动位置跳动。 */
+function toggleGroup(letter) {
+  const section = el.list.querySelector(`.group[data-group="${CSS.escape(letter)}"]`);
+  if (!section) return;
+
+  const collapsed = !state.collapsed.has(letter);
+  if (collapsed) state.collapsed.add(letter);
+  else state.collapsed.delete(letter);
+
+  section.classList.toggle('is-collapsed', collapsed);
+  section.querySelector('.group__head')?.setAttribute('aria-expanded', String(!collapsed));
+  writeCollapsed();
 }
 
 function resetScroll() {
@@ -802,9 +938,23 @@ function registerServiceWorker() {
   else window.addEventListener('load', start, { once: true });
 }
 
+/** 申请持久化存储。默认是「尽力保存」，Chrome 在磁盘紧张时会按 LRU 清理；
+    授予后数据不再被自动回收。首次调用可能被静默拒绝，不影响使用。 */
+function requestPersistence() {
+  if (!navigator.storage?.persist) return;
+  navigator.storage.persisted()
+    .then((granted) => (granted ? true : navigator.storage.persist()))
+    .catch(() => {});
+}
+
 async function boot() {
   registerServiceWorker();
+  requestPersistence();
+  readPrefs();
+  applyTheme();
   bindEvents();
+
+  state.collapsed = readCollapsed();
 
   try {
     const list = await loadContacts();

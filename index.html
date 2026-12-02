@@ -5,9 +5,24 @@
 <title>明信片通讯录</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="离线可用的明信片通讯录：姓名、电话、邮编、地址、备注，支持标签与模糊搜索。">
-<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F2F7" id="meta-theme">
 <meta name="color-scheme" content="light dark">
+
+<script>
+  // 在样式生效前定好主题，避免深色模式下打开时闪一帧白底
+  (function () {
+    var theme = 'auto';
+    try {
+      var saved = JSON.parse(localStorage.getItem('postcard-book:prefs') || '{}');
+      if (saved.theme === 'light' || saved.theme === 'dark') theme = saved.theme;
+    } catch (e) {}
+    var dark = theme === 'dark'
+      || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    var meta = document.getElementById('meta-theme');
+    if (meta) meta.setAttribute('content', dark ? '#000000' : '#F2F2F7');
+  })();
+</script>
 
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
