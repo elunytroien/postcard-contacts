@@ -189,7 +189,7 @@ function render() {
 
 function renderHeroMeta(shown, total, filtered) {
   if (!total) {
-    el.heroMeta.textContent = '离线可用 · 数据只存在这台设备';
+    el.heroMeta.textContent = '';
     return;
   }
   el.heroMeta.textContent = filtered
