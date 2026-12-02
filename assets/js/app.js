@@ -8,7 +8,10 @@ import {
   groupByLetter, tagStats, formatPhone, avatarChar,
 } from './contacts.js';
 
-const VERSION = 'v1.3.0';  // 与 sw.js 顶部的 VERSION 保持一致
+const VERSION = 'v1.3.1';  // 与 sw.js 顶部的 VERSION 保持一致
+
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const ICON = {
   phone: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.5 2.8.6a2 2 0 0 1 1.7 2.1z"/></svg>',
@@ -613,22 +616,42 @@ async function deleteContact(id) {
   await commit(state.all.filter((item) => item.id !== id), '已删除');
 }
 
-function exportBackup() {
+async function exportBackup() {
   if (!state.all.length) {
     toast('还没有可导出的联系人');
     return;
   }
-  const blob = new Blob([serialize(state.all)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
+
+  const text = serialize(state.all);
   const stamp = new Date().toISOString().slice(0, 10);
+  const filename = `明信片通讯录-${stamp}.json`;
+
+  // iOS 走系统分享面板：可以直接「存储到文件」并自行选目录（含 iCloud Drive）。
+  // 独立应用模式下 <a download> 在旧版 iOS 里不会触发任何下载，这条路更可靠。
+  if (IS_IOS) {
+    const file = new File([text], filename, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: '明信片通讯录备份' });
+        toast('备份已保存到你选择的位置');
+        return;
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
+        // 分享不可用时退回下面的下载方式
+      }
+    }
+  }
+
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `明信片通讯录-${stamp}.json`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
-  toast('备份已导出，可存到 iCloud Drive');
+  toast('已保存到浏览器下载目录');
 }
 
 async function applyImport(incoming) {
@@ -874,11 +897,9 @@ function bindEvents() {
       deferredInstall = null;
       return;
     }
-    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
-      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     await dialog({
       title: '添加到主屏幕',
-      text: isIOS
+      text: IS_IOS
         ? '在 Safari 中点底部「分享」按钮，向下找到「添加到主屏幕」，即可像 App 一样打开并可离线使用。'
         : '在 Chrome 地址栏右侧点击安装图标，或打开菜单选择「安装明信片通讯录」/「添加到主屏幕」，之后即可作为独立应用离线使用。',
       actions: [{ label: '知道了', value: null, style: 'strong' }],
@@ -947,12 +968,36 @@ function requestPersistence() {
     .catch(() => {});
 }
 
+/** 抑制双击缩放。
+    CSS 的 touch-action: manipulation 已能覆盖大部分场景，但 iOS Safari
+    对部分元素的实现不一致，这里补一层：只拦截 300ms 内的第二次 touchend，
+    因此单击、长按、拖拽都不受影响。输入类元素直接放行，避免干扰光标定位。 */
+function suppressDoubleTapZoom() {
+  let lastTap = 0;
+  document.addEventListener('touchend', (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]')) {
+      lastTap = 0;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTap <= 300) event.preventDefault();
+    lastTap = now;
+  }, { passive: false });
+
+  // 双指缩放（Safari 专有事件），仅在独立应用模式下禁用
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) {
+    document.addEventListener('gesturestart', (event) => event.preventDefault());
+  }
+}
+
 async function boot() {
   registerServiceWorker();
   requestPersistence();
   readPrefs();
   applyTheme();
   bindEvents();
+  suppressDoubleTapZoom();
 
   state.collapsed = readCollapsed();
 

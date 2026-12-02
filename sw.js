@@ -1,7 +1,7 @@
 /* Service Worker：应用外壳预缓存，离线可用。
    改动前端资源后请同步提升 VERSION，旧缓存会在 activate 阶段清除。 */
 
-const VERSION = 'v1.3.0';
+const VERSION = 'v1.3.1';
 const CACHE = `postcard-${VERSION}`;
 
 const ASSETS = [

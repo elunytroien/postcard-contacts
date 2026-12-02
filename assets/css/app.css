@@ -56,6 +56,8 @@ html {
   background: var(--bg);
   scroll-padding-top: calc(var(--toolbar-h) + 8px);
   -webkit-text-size-adjust: 100%;
+  /* 阻止双击缩放：iOS 13+ 与 Android 均支持，且不影响单击 */
+  touch-action: manipulation;
 }
 
 body {
